@@ -3,9 +3,9 @@ local M = {}
 local state = {
   dirs_by_buf = {},
   dirs_by_slug = {},
-  configured_root = nil,
   venv_ready_by_root = {},
   last_export_dir = nil,
+  preferred_cwd = nil,
 }
 
 local statement_ns = vim.api.nvim_create_namespace("LeetLocalStatement")
@@ -25,16 +25,58 @@ local function joinpath(...)
   return table.concat({ ... }, "/")
 end
 
+local function is_dir(path)
+  return type(path) == "string" and path ~= "" and vim.fn.isdirectory(path) == 1
+end
+
+local function canonical_dir(path)
+  if not is_dir(path) then
+    return nil
+  end
+
+  return vim.fn.fnamemodify(path, ":p")
+end
+
+local function is_leetcode_runtime_dir(path)
+  local candidate = canonical_dir(path)
+  if not candidate then
+    return false
+  end
+
+  local runtime_root = canonical_dir(joinpath(vim.fn.stdpath("data"), "leetcode"))
+  if not runtime_root then
+    return false
+  end
+
+  if candidate == runtime_root then
+    return true
+  end
+
+  return candidate:sub(1, #runtime_root) == runtime_root
+end
+
+local function effective_cwd()
+  local cwd = vim.fn.getcwd()
+  if not is_leetcode_runtime_dir(cwd) then
+    state.preferred_cwd = cwd
+    return cwd
+  end
+
+  if is_dir(state.preferred_cwd) then
+    return state.preferred_cwd
+  end
+
+  local env_pwd = vim.env.PWD
+  if is_dir(env_pwd) and not is_leetcode_runtime_dir(env_pwd) then
+    state.preferred_cwd = env_pwd
+    return env_pwd
+  end
+
+  return cwd
+end
+
 local function resolve_base_dir()
-  if type(vim.g.leetlocal_root) == "string" and vim.g.leetlocal_root ~= "" then
-    return vim.fn.fnamemodify(vim.g.leetlocal_root, ":p")
-  end
-
-  if type(state.configured_root) == "string" and state.configured_root ~= "" then
-    return vim.fn.fnamemodify(state.configured_root, ":p")
-  end
-
-  return vim.fn.getcwd()
+  return effective_cwd()
 end
 
 local function system_python()
@@ -662,11 +704,11 @@ end
 
 local function pick_python(root)
   local vpy = venv_python(root)
-  if vim.fn.filereadable(vpy) == 1 then
-    return vpy
+  if vim.fn.filereadable(vpy) ~= 1 then
+    return nil, "LeetLocal .venv is missing in cwd. Run :LeetLocalVenv"
   end
 
-  return system_python() or "python3"
+  return vpy
 end
 
 local function ensure_dir(path)
@@ -708,6 +750,15 @@ local function ensure_runtime(root)
 
   local ok_debugpy = run_command({ vpy, "-c", "import debugpy" }, root)
   if not ok_debugpy then
+    local ok_pip = run_command({ vpy, "-m", "pip", "--version" }, root)
+    if not ok_pip then
+      notify("Bootstrapping pip in .venv ...")
+      local ok_ensurepip, err_ensurepip = run_command({ vpy, "-m", "ensurepip", "--upgrade" }, root)
+      if not ok_ensurepip then
+        return nil, "Failed bootstrapping pip in .venv: " .. err_ensurepip
+      end
+    end
+
     notify("Installing debugpy in .venv ...")
     local ok_install, err_install = run_command({ vpy, "-m", "pip", "install", "debugpy" }, root)
     if not ok_install then
@@ -719,9 +770,13 @@ local function ensure_runtime(root)
   return true
 end
 
+local function workspace_folder_name(question)
+  local q = question.q or {}
+  return string.format("%s-%s", tostring(q.frontend_id or "problem"), slugify(q.title_slug or q.title))
+end
+
 function M.export_question(question, target_dir)
-  local q = question.q
-  local folder_name = string.format("%s-%s", tostring(q.frontend_id or "problem"), slugify(q.title_slug or q.title))
+  local folder_name = workspace_folder_name(question)
   local dir = target_dir or joinpath(resolve_base_dir(), folder_name)
 
   local ok_dir, err_dir = ensure_dir(dir)
@@ -1173,6 +1228,8 @@ local function attach_all_open_questions(force)
 end
 
 function M.activate_current()
+  local cwd = resolve_base_dir()
+
   local question, err_question = current_question()
   if not question then
     notify(err_question, vim.log.levels.WARN)
@@ -1184,14 +1241,13 @@ function M.activate_current()
     return
   end
 
-  local root = resolve_base_dir()
-  local ok_runtime, err_runtime = ensure_runtime(root)
+  local ok_runtime, err_runtime = ensure_runtime(cwd)
   if not ok_runtime then
     notify(err_runtime, vim.log.levels.ERROR)
     return
   end
 
-  local exported, err_export = M.export_question(question)
+  local exported, err_export = M.export_question(question, joinpath(cwd, workspace_folder_name(question)))
   if not exported then
     notify(err_export, vim.log.levels.ERROR)
     return
@@ -1208,15 +1264,17 @@ function M.activate_current()
 
   local ok_layout, err_layout = open_solution_in_question_layout(question, exported.files.solution)
   if ok_layout then
-    notify("Local workspace + debug layout ready: " .. exported.dir)
+    notify("Local workspace + debug layout ready in cwd: " .. cwd .. " -> " .. exported.dir)
     return
   end
 
   vim.cmd("vsplit " .. vim.fn.fnameescape(exported.files.solution))
-  notify("Local workspace ready: " .. exported.dir .. (err_layout and (" (" .. err_layout .. ")") or ""))
+  notify("Local workspace ready in cwd: " .. cwd .. " -> " .. exported.dir .. (err_layout and (" (" .. err_layout .. ")") or ""))
 end
 
 function M.run_current()
+  local cwd = resolve_base_dir()
+
   local question, err_question = current_question()
   if not question then
     notify(err_question, vim.log.levels.WARN)
@@ -1230,8 +1288,7 @@ function M.run_current()
     return
   end
 
-  local root = resolve_base_dir()
-  local ok_runtime, err_runtime = ensure_runtime(root)
+  local ok_runtime, err_runtime = ensure_runtime(cwd)
   if not ok_runtime then
     notify(err_runtime, vim.log.levels.ERROR)
     return
@@ -1243,7 +1300,12 @@ function M.run_current()
     return
   end
 
-  local python = pick_python(root)
+  local python, err_python = pick_python(cwd)
+  if not python then
+    notify(err_python, vim.log.levels.ERROR)
+    return
+  end
+
   state.last_export_dir = exported.dir
   vim.cmd("botright 12split")
   local ok_term = pcall(vim.fn.termopen, { python, exported.files.solution }, { cwd = exported.dir })
@@ -1254,13 +1316,9 @@ function M.run_current()
   vim.cmd("startinsert")
 end
 
-function M.setup(opts)
+function M.setup(_)
   if M._setup_done then
     return
-  end
-
-  if type(opts) == "table" and type(opts.root) == "string" and opts.root ~= "" then
-    state.configured_root = opts.root
   end
 
   attach_all_open_questions(false)
@@ -1272,14 +1330,14 @@ function M.setup(opts)
   })
 
   vim.api.nvim_create_user_command("LeetLocalVenv", function()
-    local root = resolve_base_dir()
-    local ok_runtime, err_runtime = ensure_runtime(root)
+    local cwd = resolve_base_dir()
+    local ok_runtime, err_runtime = ensure_runtime(cwd)
     if not ok_runtime then
       notify(err_runtime, vim.log.levels.ERROR)
       return
     end
 
-    notify("LeetLocal .venv ready: " .. joinpath(root, ".venv"))
+    notify("LeetLocal .venv ready in cwd: " .. cwd .. " -> " .. joinpath(cwd, ".venv"))
   end, {
     desc = "Create/update LeetLocal .venv with debugpy",
   })

@@ -25,27 +25,16 @@ Local-first workflow companion for `kawre/leetcode.nvim`.
 
 No extra hooks are required in `leetcode.nvim`.
 
-## Optional configuration
+## Working directory behavior
 
-By default, workspaces are created in your current working directory (`cwd`).
+`local_leetcode` always uses your current working directory (`cwd`) as root.
 
-If you prefer a fixed folder, set:
+- `.venv` is created at `<cwd>/.venv`
+- Problem folders are created at `<cwd>/<frontend-id>-<slug>`
 
-```lua
-vim.g.leetlocal_root = "~/code/leetcode"
-```
+Tip: run `:pwd` if you want to confirm where files and `.venv` will be created.
 
-Or pass it directly in plugin opts:
-
-```lua
-{
-  "TheRealSlimTony/local_leetcode",
-  dependencies = { "kawre/leetcode.nvim" },
-  opts = {
-    root = "~/code/leetcode",
-  },
-}
-```
+When `leetcode.nvim` switches you into its runtime folder (for example `~/.local/share/nvim/leetcode`), `local_leetcode` keeps using your last non-runtime working directory so files still land in your project folder.
 
 ## Generated files
 
@@ -76,7 +65,7 @@ Each problem workspace contains:
   - Open `statement.md` in a split
 
 - `:LeetLocalVenv` / `:leet_local_venv`
-  - Create/update `.venv` and ensure `debugpy` is installed
+  - Create/update `<cwd>/.venv` and ensure `debugpy` is installed
 
 ## Daily workflow
 
@@ -90,5 +79,6 @@ Each problem workspace contains:
 ## Notes
 
 - Currently supports `python3` LeetCode questions.
+- `<F5>` is strict: it runs with `<cwd>/.venv/bin/python` only (no system-Python fallback).
 - Method sync is class/method aware: it updates `class Solution` + target method only.
 - If auto-assert generation cannot parse an example cleanly, it leaves a clear comment in `solution.py` so you can add manual assertions.
